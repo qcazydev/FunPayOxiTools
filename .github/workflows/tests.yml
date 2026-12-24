@@ -1,4 +1,4 @@
-name: Oxi
+name: FunPay OxiTools
 on: [push, pull_request]
 permissions:
   contents: read

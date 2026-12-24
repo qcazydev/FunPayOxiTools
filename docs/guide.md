@@ -1,4 +1,4 @@
-# Руководство Oxi
+# Руководство FunPay OxiTools
 
 [← К обзору](../README.md)
 

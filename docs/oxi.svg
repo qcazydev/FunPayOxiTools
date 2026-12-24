@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="280" viewBox="0 0 1080 280" role="img" aria-label="Oxi • OxiTools">
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="280" viewBox="0 0 1080 280" role="img" aria-label="FunPay OxiTools">
 <defs>
 <linearGradient id="ink" x2="1" y2=".25"><stop stop-color="#0b0917"/><stop offset="1" stop-color="#211441"/></linearGradient>
 <linearGradient id="ribbon" x1="0" y1="0" x2="1" y2=".4"><stop stop-color="#f8caff"/><stop offset=".26" stop-color="#bb54ff"/><stop offset=".62" stop-color="#7739ff"/><stop offset="1" stop-color="#50efff"/></linearGradient>
@@ -9,7 +9,7 @@
 <g fill="none" stroke="url(#ribbon)">
 <circle cx="141" cy="140" r="62" stroke-width="31"/>
 <path d="M183 78L290 202 M183 202L290 78" stroke-width="33"/>
-<g stroke-width="2" opacity=".65">
+<g stroke-width="2" opacity=".65" transform="translate(135 0)">
 <path d="M640 316Q705 -5 884 119T1137 -130"/>
 <path d="M660 316Q715 9 884 133T1147 -116"/>
 <path d="M680 316Q725 23 884 147T1157 -102"/>
@@ -19,7 +19,7 @@
 <path d="M760 316Q765 79 884 203T1197 -46"/>
 </g></g>
 <g font-family="DejaVu Sans,Arial,sans-serif" fill="#fff">
-<text x="355" y="158" font-size="106" font-weight="bold" letter-spacing="-5">Oxi</text>
-<text x="361" y="205" font-size="20" letter-spacing="6" fill="#b9aff5">OXITOOLS</text>
+<text x="350" y="192" font-size="78" font-weight="bold" letter-spacing="-3">OxiTools</text>
+<text x="355" y="100" font-size="32" letter-spacing="3" fill="#b9aff5">FunPay</text>
 <text x="1024" y="54" text-anchor="end" font-size="19" fill="#78ecff">v0.1.0</text>
 </g></svg>

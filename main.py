@@ -165,7 +165,7 @@ class Menu:
         else:
             n, total, cost = s.stats(1)
             count = s.rows("SELECT count(*) FROM orders WHERE state='new'")[0][0]
-            text = f"⚡ Oxi 0.1 · локальный учёт\n\nВ работе  {count}\nЗа 24 ч выполнено  {n}\nВыручка  {money(total)}\nПрибыль  {money(total - cost)}\n\nFunPay не подключён"
+            text = f"⚡ FunPay OxiTools 0.1.0 · локальный учёт\n\nВ работе  {count}\nЗа 24 ч выполнено  {n}\nВыручка  {money(total)}\nПрибыль  {money(total - cost)}\n\nFunPay не подключён"
             return text, keyboard(
                 [
                     [("＋ Заказ", "add"), ("📦 Заказы", "orders")],
