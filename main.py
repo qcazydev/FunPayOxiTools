@@ -1,11 +1,13 @@
 import asyncio
+import contextlib
 import logging
 import os
+import re
 import sqlite3
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from dotenv import load_dotenv
 
@@ -24,7 +26,12 @@ home = [("‹ Главное меню", "home")]
 def keyboard(rows):
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text=t, callback_data=d) for t, d in row]
+            [
+                InlineKeyboardButton(text=t, url=d)
+                if d.startswith("https://funpay.com/")
+                else InlineKeyboardButton(text=t, callback_data=d)
+                for t, d in row
+            ]
             for row in rows
         ]
     )
@@ -36,14 +43,64 @@ class Menu:
         self.plugins = Plugins(store, folder)
         self.directory = directory
         self.pending = None
+        self.search = ""
+        store.db.create_function("fold", 1, str.casefold)
 
     def page(self, action, line=None):
         s = self.s
         p = self.plugins
         notice = ""
         mode, self.pending = self.pending, None
+        if (
+            line
+            and line.strip()
+            and line.split()[0].split("@")[0]
+            in (
+                "/start",
+                "/account",
+                "/orders",
+                "/stats",
+            )
+        ):
+            action = {
+                "/start": "home",
+                "/account": "account",
+                "/orders": "orders",
+                "/stats": "stats",
+            }[line.split()[0].split("@")[0]]
         if line is not None and mode and not line.startswith("/"):
             try:
+                if mode == "connect":
+                    match = re.fullmatch(
+                        r"(?:https://funpay\.com/(?:[a-z]{2}/)?users/)?([1-9][0-9]{0,14})/?",
+                        line.strip(),
+                    )
+                    if not match:
+                        raise ValueError(
+                            "Нужен числовой ID или ссылка вида https://funpay.com/users/12345/"
+                        )
+                    uid = match[1]
+                    return (
+                        f"Проверьте профиль №{uid} перед сохранением.\n\nЭто ссылка для быстрого перехода. Владение аккаунтом не проверяется. Заказы остаются локальными.",
+                        keyboard(
+                            [
+                                [
+                                    (
+                                        "Открыть профиль ↗",
+                                        f"https://funpay.com/users/{uid}/",
+                                    )
+                                ],
+                                [("Сохранить профиль", "link:" + uid)],
+                                [("Ввести заново", "connect")],
+                                home,
+                            ]
+                        ),
+                    )
+                if mode == "search":
+                    if not 1 <= len(line.strip()) <= 80:
+                        raise ValueError("Введите от 1 до 80 символов")
+                    self.search = line.strip()
+                    return self.page("found")
                 if mode == "add":
                     s.add(line)
                 else:
@@ -63,28 +120,81 @@ class Menu:
                 action = mode
         key, _, arg = action.partition(":")
         rows = []
-        if key in ("add", "write"):
+        if key in ("account", "connect", "link", "unlink", "forget"):
+            if key == "link":
+                if s.profile():
+                    raise ValueError
+                s.link(arg)
+            if key == "forget":
+                s.change(
+                    "DELETE FROM profile WHERE uid=?",
+                    (arg,),
+                    "Ссылка на профиль удалена",
+                )
+            uid = s.profile()
+            if key == "unlink" and uid:
+                text = "Удалить ссылку на профиль? Заказы, шаблоны и отчёты сохранятся."
+                rows = [[("Да, отвязать", "forget:" + uid)], [("Отмена", "account")]]
+            elif uid:
+                text = f"👤 Профиль FunPay · №{uid}\n\nСохранена публичная ссылка. Авторизации и синхронизации с площадкой нет."
+                rows = [
+                    [("Открыть профиль ↗", f"https://funpay.com/users/{uid}/")],
+                    [("Отвязать профиль", "unlink")],
+                ]
+            else:
+                self.pending = "connect"
+                text = "🔗 Подключить аккаунт · публичный профиль\n\nОткройте свой профиль на FunPay и пришлите ссылку или числовой ID из адреса.\n\nПример: https://funpay.com/users/12345/\n\nБот сохранит только ссылку. Заказы вводятся вручную. Не отправляйте пароль, cookie или коды."
+                rows = [[("Перейти на FunPay ↗", "https://funpay.com/")]]
+        elif key == "search":
+            self.pending = "search"
+            text = "Введите номер заказа или часть названия товара."
+        elif key in ("add", "write"):
             self.pending = key
             text = (
                 "Пришлите заказ одной строкой\nНомер | Товар | Цена | Все расходы\n\nAB123 | Настройка | 500 | 120,50"
                 if key == "add"
-                else "Пришлите текст шаблона до 500 символов"
+                else "Пришлите текст до 500 символов. В черновиках из заказа подставятся {номер}, {товар} и {цена}."
             )
-        elif key in ("orders", "templates"):
+        elif key in ("orders", "templates", "found") or key.startswith("filter_"):
             offset = int(arg or 0)
-            orders = key == "orders"
+            orders = key != "templates"
             query = (
                 "SELECT id,ref,title,state FROM orders"
                 if orders
                 else "SELECT id,body FROM templates"
             )
-            items = s.rows(query + " ORDER BY id DESC LIMIT 9 OFFSET ?", offset)
+            params = ()
             text = (
                 "📦 Заказы · ручной учёт"
                 if orders
-                else "💬 Шаблоны · нажмите для просмотра и копирования"
+                else "💬 Шаблоны · выберите для просмотра"
             )
-            rows = [[("＋ Заказ", "add") if orders else ("＋ Шаблон", "write")]]
+            if key == "found":
+                if not self.search:
+                    return self.page("search")
+                query += " WHERE instr(fold(title),?) OR instr(fold(ref),?)"
+                params = (self.search.casefold(),) * 2
+                text = f"🔎 Поиск · {self.search}"
+            elif key.startswith("filter_"):
+                state = key.removeprefix("filter_")
+                query += " WHERE state=?"
+                params = (state,)
+                text = "📦 " + states[state]
+            items = s.rows(
+                query + " ORDER BY id DESC LIMIT 9 OFFSET ?", *params, offset
+            )
+            if orders:
+                rows = [
+                    [("＋ Заказ", "add"), ("🔎 Поиск", "search")],
+                    [("В работе", "filter_new"), ("Выполнены", "filter_done")],
+                    [("Отменены", "filter_cancel"), ("Возвраты", "filter_refund")],
+                ]
+                if key != "orders":
+                    rows.append([("Все заказы", "orders")])
+            else:
+                rows = [[("＋ Шаблон", "write")]]
+            if not items:
+                text += "\n\nПока нет записей."
             for i, *fields in items[:8]:
                 if orders:
                     ref, title, state = fields
@@ -100,6 +210,38 @@ class Menu:
                 nav.append(("Далее ›", f"{key}:{offset + 8}"))
             if nav:
                 rows.append(nav)
+        elif key == "reply":
+            order, _, offset = arg.partition(":")
+            offset = int(offset or 0)
+            items = s.rows(
+                "SELECT id,body FROM templates ORDER BY id DESC LIMIT 9 OFFSET ?",
+                offset,
+            )
+            text = (
+                "Выберите шаблон для черновика"
+                if items
+                else "Добавьте шаблон в разделе «Шаблоны»."
+            )
+            rows = [[(body[:35], f"draft:{order}:{tid}")] for tid, body in items[:8]]
+            if offset:
+                rows.append([("‹ Назад", f"reply:{order}:{offset - 8}")])
+            if len(items) > 8:
+                rows.append([("Далее ›", f"reply:{order}:{offset + 8}")])
+            rows.append([("‹ Заказ", "order:" + order)])
+        elif key == "draft":
+            order, tid = arg.split(":")
+            ref, title, price, body = s.rows(
+                "SELECT ref,title,price,body FROM orders,templates WHERE orders.id=? AND templates.id=?",
+                order,
+                tid,
+            )[0]
+            values = {"номер": ref, "товар": title, "цена": money(price)}
+            text = re.sub(r"\{(номер|товар|цена)\}", lambda m: values[m[1]], body)
+            if len(text) > 4000:
+                text = "Слишком длинный ответ. Сократите шаблон."
+            rows = [
+                [("Другой шаблон", "reply:" + order), ("‹ Заказ", "order:" + order)]
+            ]
         elif key == "template":
             result = s.rows("SELECT body FROM templates WHERE id=?", arg)
             text = result[0][0] if result else "Шаблон удалён"
@@ -107,6 +249,17 @@ class Menu:
         elif key == "delete":
             s.change("DELETE FROM templates WHERE id=?", (arg,), "Удалён шаблон")
             return self.page("templates")
+        elif key == "alarm":
+            order, minutes = arg.split(":")
+            if minutes == "0":
+                s.change(
+                    "DELETE FROM reminders WHERE order_id=?",
+                    (order,),
+                    "Напоминание удалено",
+                )
+            else:
+                s.remind(int(order), int(minutes))
+            return self.page("order:" + order)
         elif key in ("order", "done", "cancel", "refund"):
             i = int(arg)
             if key != "order":
@@ -119,6 +272,18 @@ class Menu:
                 rows.append(
                     [("Выполнен", f"done:{i}"), ("Отменить заказ", f"cancel:{i}")]
                 )
+                due = s.rows("SELECT due FROM reminders WHERE order_id=?", i)
+                if due:
+                    text += f"\n🔔 Напомнить в {due[0][0]} UTC"
+                    rows.append([("Убрать напоминание", f"alarm:{i}:0")])
+                rows.append(
+                    [
+                        ("🔔 15 мин", f"alarm:{i}:15"),
+                        ("1 час", f"alarm:{i}:60"),
+                        ("Сутки", f"alarm:{i}:1440"),
+                    ]
+                )
+            rows.append([("💬 Черновик ответа", f"reply:{i}")])
             if state == "done":
                 rows.append([("Оформить возврат в учёте", f"refund:{i}")])
             rows.append([("‹ Заказы", "orders")])
@@ -165,9 +330,20 @@ class Menu:
         else:
             n, total, cost = s.stats(1)
             count = s.rows("SELECT count(*) FROM orders WHERE state='new'")[0][0]
-            text = f"⚡ FunPay OxiTools 0.1.0 · локальный учёт\n\nВ работе  {count}\nЗа 24 ч выполнено  {n}\nВыручка  {money(total)}\nПрибыль  {money(total - cost)}\n\nFunPay не подключён"
+            uid = s.profile()
+            profile = (
+                f"Профиль №{uid} · без синхронизации"
+                if uid
+                else "Профиль не привязан · ввод заказов вручную"
+            )
+            text = f"⚡ FunPay OxiTools 0.2.0 · локальный учёт\n\nВ работе  {count}\nЗа 24 ч выполнено  {n}\nВыручка  {money(total)}\nПрибыль  {money(total - cost)}\n\n{profile}"
             return text, keyboard(
                 [
+                    [
+                        ("👤 Мой профиль", "account")
+                        if uid
+                        else ("🔗 Подключить аккаунт", "connect")
+                    ],
                     [("＋ Заказ", "add"), ("📦 Заказы", "orders")],
                     [("📊 Отчёты", "stats"), ("💬 Шаблоны", "templates")],
                     [("🧩 Плагины", "plugins"), ("📋 Журнал", "log")],
@@ -203,6 +379,55 @@ def dispatcher(owner, menu):
     return dp
 
 
+async def notify_due(bot, owner, store):
+    with store.db:
+        store.db.execute(
+            "DELETE FROM reminders WHERE order_id NOT IN (SELECT id FROM orders WHERE state='new')"
+        )
+    for (
+        i,
+        ref,
+        title,
+        due,
+    ) in store.rows("""SELECT id,ref,title,due FROM reminders JOIN orders ON id=order_id
+            WHERE due<=CURRENT_TIMESTAMP AND state='new' ORDER BY due LIMIT 10"""):
+        if not store.rows(
+            "SELECT 1 FROM reminders JOIN orders ON id=order_id WHERE id=? AND due=? AND state='new'",
+            i,
+            due,
+        ):
+            continue
+        await bot.send_message(
+            owner,
+            f"🔔 В работе · {ref}\n{title}",
+            reply_markup=keyboard([[("Открыть заказ", f"order:{i}")]]),
+        )
+        with store.db:
+            store.db.execute(
+                "DELETE FROM reminders WHERE order_id=? AND due=?", (i, due)
+            )
+
+
+async def notifications(bot, owner, menu):
+    s = menu.s
+    if not s.enabled("welcome:0.2") and not s.profile():
+        text, kb = menu.page("home")
+        try:
+            await bot.send_message(owner, text, reply_markup=kb)
+        except TelegramAPIError:
+            logging.getLogger(__name__).info("Откройте личный чат и отправьте /start")
+        else:
+            s.enable("welcome:0.2", True)
+    while True:
+        try:
+            await notify_due(bot, owner, s)
+        except (TelegramAPIError, sqlite3.Error):
+            logging.getLogger(__name__).warning(
+                "Не удалось отправить напоминание. Повтор через минуту."
+            )
+        await asyncio.sleep(60)
+
+
 async def main():
     load_dotenv(ROOT / ".env")
     token = os.getenv("BOT_TOKEN", "").strip()
@@ -213,12 +438,21 @@ async def main():
     data.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = Store(data / "oxi.sqlite")
     try:
-        dp = dispatcher(int(owner), Menu(store, ROOT / "plugins", data))
-        await dp.start_polling(
-            Bot(token),
-            handle_as_tasks=False,
-            allowed_updates=dp.resolve_used_update_types(),
-        )
+        menu = Menu(store, ROOT / "plugins", data)
+        dp = dispatcher(int(owner), menu)
+        async with Bot(token) as bot:
+            alerts = asyncio.create_task(notifications(bot, int(owner), menu))
+            try:
+                await dp.start_polling(
+                    bot,
+                    handle_as_tasks=False,
+                    close_bot_session=False,
+                    allowed_updates=dp.resolve_used_update_types(),
+                )
+            finally:
+                alerts.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await alerts
     finally:
         store.db.close()
 

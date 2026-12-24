@@ -107,3 +107,71 @@ class TestOxi(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(send.await_count, 2 * allowed)
                 self.assertEqual(self.s.enabled("profit"), allowed)
                 send.reset_mock()
+
+    def test_profile(self):
+        _, kb = self.m.page("home", "/start")
+        self.assertEqual(kb.inline_keyboard[0][0].callback_data, "connect")
+        self.m.page("connect")
+        text, _ = self.m.page("home", "https://funpay.com.evil/users/47/")
+        self.assertNotIn(".evil", text)
+        self.assertIsNone(self.s.profile())
+        _, kb = self.m.page("home", "https://funpay.com/users/47/")
+        self.assertEqual(kb.inline_keyboard[0][0].url, "https://funpay.com/users/47/")
+        self.assertIsNone(self.s.profile())
+        self.m.page("link:47")
+        self.s.add("Q|Товар|30|5")
+        other = Store(self.path / "test.sqlite")
+        self.addCleanup(other.db.close)
+        self.assertEqual(other.profile(), "47")
+        self.m.page("forget:47")
+        self.assertIsNone(other.profile())
+        self.assertEqual(other.rows("select ref from orders"), [("Q",)])
+
+    def test_search_and_replies(self):
+        self.s.add("AB1|Вещь|40|10")
+        self.s.add("AB2|Другая|50|10")
+        self.m.page("search")
+        _, kb = self.m.page("home", "вЕщЬ")
+        self.assertIn("order:1", str(kb))
+        self.assertNotIn("order:2", str(kb))
+        self.m.page("write")
+        self.m.page("home", "{номер} {товар} {цена}")
+        self.assertEqual(self.m.page("draft:1:1")[0], "AB1 Вещь 40.00 ₽")
+        self.m.page("done:1")
+        self.assertNotIn("order:1", str(self.m.page("filter_new")[1]))
+        self.assertIn("order:1", str(self.m.page("filter_done")[1]))
+
+    async def test_alarm(self):
+        from main import notify_due
+
+        bot = AsyncMock()
+        for i in (1, 2, 3):
+            self.s.add(f"X{i}|Вещь|30|5")
+            self.m.page(f"alarm:{i}:15")
+        self.m.page("alarm:3:0")
+        self.m.page("done:2")
+        await notify_due(bot, 10, self.s)
+        bot.send_message.assert_not_awaited()
+        with self.s.db:
+            self.s.db.execute("UPDATE reminders SET due='2020-01-01'")
+        await notify_due(bot, 10, self.s)
+        await notify_due(bot, 10, self.s)
+        bot.send_message.assert_awaited_once()
+        self.assertIn("X1", bot.send_message.await_args.args[1])
+
+    def test_upgrade(self):
+        path = self.path / "old.sqlite"
+        old = sqlite3.connect(path)
+        old.execute(
+            "CREATE TABLE orders(id INTEGER PRIMARY KEY, ref TEXT UNIQUE, title TEXT, price INTEGER, cost INTEGER,state TEXT DEFAULT 'new',created TEXT DEFAULT CURRENT_TIMESTAMP,closed TEXT)"
+        )
+        old.execute(
+            "INSERT INTO orders(ref,title,price,cost,state) VALUES('OLD','Item',500,100,'done')"
+        )
+        old.commit()
+        old.close()
+        upgraded = Store(path)
+        self.addCleanup(upgraded.db.close)
+        upgraded.link("35")
+        self.assertEqual(upgraded.stats(), (1, 500, 100))
+        self.assertEqual(upgraded.profile(), "35")

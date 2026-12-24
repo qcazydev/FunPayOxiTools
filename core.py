@@ -21,6 +21,8 @@ class Store:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
         self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS profile(slot INTEGER PRIMARY KEY CHECK(slot=1), uid TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS reminders(order_id INTEGER PRIMARY KEY, due TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS orders(
           id INTEGER PRIMARY KEY, ref TEXT UNIQUE, title TEXT, price INTEGER, cost INTEGER,
           state TEXT DEFAULT 'new', created TEXT DEFAULT CURRENT_TIMESTAMP, closed TEXT);
@@ -61,6 +63,27 @@ class Store:
             "UPDATE orders SET state=?,closed=CURRENT_TIMESTAMP WHERE id=? AND state=?",
             (state, i, source),
             f"Заказ №{i} → {state}",
+        )
+
+    def profile(self):
+        rows = self.rows("SELECT uid FROM profile WHERE slot=1")
+        return rows[0][0] if rows else None
+
+    def link(self, uid):
+        if not re.fullmatch(r"[1-9][0-9]{0,14}", uid):
+            raise ValueError("Некорректный ID")
+        self.change(
+            "INSERT INTO profile VALUES(1,?)", (uid,), "Сохранена ссылка на профиль"
+        )
+
+    def remind(self, i, minutes):
+        if minutes not in (15, 60, 1440):
+            raise ValueError
+        self.change(
+            """INSERT OR REPLACE INTO reminders
+        SELECT id,datetime('now',?) FROM orders WHERE id=? AND state='new'""",
+            (f"+{minutes} minutes", i),
+            f"Заказ №{i} · напомнить через {minutes} мин.",
         )
 
     def stats(self, days=0):
