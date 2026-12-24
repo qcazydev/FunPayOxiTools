@@ -5,3 +5,4 @@
 !plugins/
 plugins/*
 !plugins/*.py
+!docker_start.py
