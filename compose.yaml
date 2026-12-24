@@ -1,0 +1,11 @@
+services:
+  oxi:
+    build: .
+    restart: unless-stopped
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:?Set BOT_TOKEN}
+      OWNER_ID: ${OWNER_ID:?Set OWNER_ID}
+    volumes:
+      - oxi_data:/app/data
+volumes:
+  oxi_data:

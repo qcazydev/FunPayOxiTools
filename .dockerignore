@@ -1,0 +1,7 @@
+*
+!requirements.txt
+!main.py
+!core.py
+!plugins/
+plugins/*
+!plugins/*.py
