@@ -9,9 +9,11 @@ from telegram import InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
 from telegram.ext import Application, CallbackQueryHandler, MessageHandler, filters
 
+import funpay_mail
 from orders import STATES, add, change, connect, money, parse, summary
 
 MENU = [
+    [("📩 FunPay", "mail")],
     [("➕ Добавить", "add"), ("📋 Активные", "active:0")],
     [("Все заказы", "all:0"), ("📊 Итоги", "stats")],
     [("💬 Шаблоны", "templates"), ("Помощь", "help")],
@@ -108,6 +110,16 @@ def screen(db, user, action, text=None):
                 [[("Сохранить", "save:" + key)], HOME],
             )
     user.pop("writing", None)
+    if cmd == "mailadd":
+        code, cents = args
+        if not db.execute(
+            "SELECT 1 FROM fp_drafts WHERE code=? AND cents=?", (code, cents)
+        ).fetchone():
+            return "Черновик устарел.", [HOME]
+        add(db, (code, int(cents), "Из письма FunPay"))
+        with db:
+            db.execute("DELETE FROM fp_drafts WHERE code=?", (code,))
+        return card(db, code)
     if cmd == "save":
         key, draft = user.get("draft", (None, None))
         if key != args[0]:
@@ -193,13 +205,21 @@ async def handle(update: Update, context):
         if q
         else {
             "/start": "home",
+            "/funpay": "mail",
             "/help": "help",
             "/orders": "all:0",
             "/stats": "stats",
             "/add": "add",
         }.get(text, "input")
     )
-    body, rows = screen(context.bot_data["db"], context.user_data, action, text)
+    if action == "mail":
+        context.user_data.pop("writing", None)
+        body = "FunPay · уведомления по почте\n" + context.bot_data.get(
+            "mail_status", "Подключение…"
+        )
+        rows = [HOME]
+    else:
+        body, rows = screen(context.bot_data["db"], context.user_data, action, text)
     opts = {"reply_markup": keyboard(rows), "disable_web_page_preview": True}
     if q:
         if msg.text != body or msg.reply_markup != opts["reply_markup"]:
@@ -237,20 +257,24 @@ async def startup(app):
     await app.bot.set_my_commands(
         [
             ("start", "Меню"),
+            ("funpay", "Состояние почты"),
             ("add", "Добавить"),
             ("orders", "Заказы"),
             ("stats", "Статистика"),
             ("help", "Помощь"),
         ]
     )
+    funpay_mail.prepare(app.bot_data["db"])
+    app.bot_data["mail_task"] = asyncio.create_task(funpay_mail.poll(app, keyboard))
     app.bot_data["task"] = asyncio.create_task(reminders(app))
 
 
 async def shutdown(app):
-    task = app.bot_data.get("task")
-    if task:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    for name in ("task", "mail_task"):
+        task = app.bot_data.get(name)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
     app.bot_data["db"].close()
 
 
